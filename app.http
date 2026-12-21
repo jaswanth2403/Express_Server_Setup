@@ -1,0 +1,9 @@
+GET http://localhost:3000/user?user=jaswanth
+
+
+# GET http://localhost:3000/user?user=jaswanth
+# Accept: application/json
+# Authorization: Bearer your-token-here
+
+### get the user from the beanstalk after dumping the code at beanstalk
+GET http://smaple-api.ap-south-1.elasticbeanstalk.com/user?user=jaswanth
