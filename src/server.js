@@ -2,8 +2,9 @@ import express from "express";
 import "dotenv/config";
 import cors from "cors";
 import sequelize, { connectDB } from "./config/database/db.js";
-import "./usermanagement/models/user.model.js";
+import "./usermanagement/models/index.js"; // loads User, Address and their associations
 import userRoutes from "./usermanagement/routes/user.routes.js";
+import { UPLOAD_DIR } from "./usermanagement/middleware/multer.middlewear.js";
 
 const app = express();
 app.use(express.json());
@@ -13,6 +14,7 @@ app.use(cors({
 
 const PORT = process.env.PORT || 3000;
 
+app.use("/uploads", express.static(UPLOAD_DIR));
 app.use(userRoutes);
 
 const startServer = async () => {

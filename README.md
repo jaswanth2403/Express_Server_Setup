@@ -17,6 +17,7 @@ This README explains what the project does, how it is organised, what every libr
 7. [API endpoints](#7-api-endpoints)
 8. [Database and ORM notes](#8-database-and-orm-notes)
 9. [Known issues and things to improve](#9-known-issues-and-things-to-improve)
+10. [Part 2: Recent changes, code, flow and open doubts](#10-part-2-recent-changes-code-flow-and-open-doubts)
 
 ---
 
@@ -392,6 +393,250 @@ These were found while documenting the project. They are listed here so they can
 9. **No test script.** `npm test` only prints an error message. Add tests when the project grows.
 10. **Validation is minimal.** `createUser` does not check the format of the email, the length of the password, or the type of `age`.
 11. **`/login` and `/users` are not clearly separated from `/signup`.** Consider a version prefix such as `/api/v1` as the project grows.
+
+---
+
+---
+
+## 10. Part 2: Recent changes, code, flow and open doubts
+
+This part covers the work that is in the working tree but **not committed yet** (the last commit is `cc8f07b Remove JWT secret value from README`). Parts 1 to 9 above still describe the project as a whole. Where this part and the earlier sections differ, this part describes the newer code.
+
+### 10.1 What changed
+
+| Change | File(s) | Summary |
+|---|---|---|
+| Profile picture upload | `middleware/multer.middlewear.js` (new), `routes/user.routes.js`, `controllers/user.controller.js` | `POST /signup` accepts an optional `profilePic` file. JPG and PNG only, 5 MB limit, saved with a random UUID name. |
+| Static uploads | `server.js` | `/uploads/<filename>` serves the saved pictures. |
+| `profilePic` column | `models/user.model.js` | Nullable string on `Users`. Stores the filename only. |
+| Address model | `models/address.model.js` (new) | New `Addresses` table with `street` (optional) and `city` (required). |
+| Associations | `models/index.js` (new) | `User` has many `Address`. Adds the `userId` foreign key with cascade delete. |
+| Add address endpoint | `routes`, `controllers` (`postAddress`), `services` (`createAddressForUser`) | `POST /users/:userId/addresses`. |
+| Users list with addresses | `services/user.service.js` (`findAllUsers`) | `GET /users` now includes each user's addresses. |
+| Model loading | `server.js` | Imports `models/index.js` so both models and their link exist before the table sync. |
+| New dependency | `package.json` | `multer` `^2.5.0`. Run `npm install` after pulling. |
+| Cleanup | `services/user.service.js` | Removed the old `TODO: hash before saving` comment, since bcrypt hashing is already in place. |
+
+### 10.2 The code that changed
+
+**`src/server.js`**: the model import and the uploads route.
+
+```js
+import "./usermanagement/models/index.js"; // loads User, Address and their associations
+import { UPLOAD_DIR } from "./usermanagement/middleware/multer.middlewear.js";
+
+app.use("/uploads", express.static(UPLOAD_DIR));
+app.use(userRoutes);
+```
+
+**`src/usermanagement/middleware/multer.middlewear.js`** (new): the upload rules.
+
+```js
+export const UPLOAD_DIR = path.resolve("uploads");
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+
+const ALLOWED_TYPES = { "image/jpeg": ".jpg", "image/png": ".png" };
+const MAX_FILE_SIZE = 1024 * 1024 * 5; // 5 MB
+
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, UPLOAD_DIR),
+  // Random name: never trust the client-supplied filename.
+  filename: (req, file, cb) => cb(null, crypto.randomUUID() + ALLOWED_TYPES[file.mimetype]),
+});
+
+const fileFilter = (req, file, cb) => {
+  if (!ALLOWED_TYPES[file.mimetype]) {
+    const err = new Error("Only JPG or PNG images are allowed");
+    err.code = "INVALID_FILE_TYPE";
+    return cb(err);
+  }
+  cb(null, true);
+};
+
+export const upload = multer({ storage, fileFilter, limits: { fileSize: MAX_FILE_SIZE } });
+
+// Turns upload errors into clean 400 responses.
+export const handleUploadError = (err, req, res, next) => {
+  if (err instanceof multer.MulterError) {
+    const message = err.code === "LIMIT_FILE_SIZE" ? "File must be 5 MB or less" : err.message;
+    return res.status(400).json({ message });
+  }
+  if (err.code === "INVALID_FILE_TYPE") {
+    return res.status(400).json({ message: err.message });
+  }
+  next(err);
+};
+```
+
+**`src/usermanagement/models/user.model.js`**: the new column.
+
+```js
+profilePic: {
+  type: DataTypes.STRING, // stored filename, e.g. "9f3c...-.jpg"
+  allowNull: true,
+},
+```
+
+**`src/usermanagement/models/address.model.js`** (new):
+
+```js
+const Address = sequelize.define("Address", {
+  street: { type: DataTypes.STRING, allowNull: true },
+  city: { type: DataTypes.STRING, allowNull: false },
+}, { timestamps: true });
+```
+
+**`src/usermanagement/models/index.js`** (new): the link between the two tables.
+
+```js
+User.hasMany(Address, { foreignKey: "userId", onDelete: "CASCADE" });
+Address.belongsTo(User, { foreignKey: "userId" });
+
+export { User, Address };
+```
+
+**`src/usermanagement/routes/user.routes.js`**:
+
+```js
+router.get("/users", checkUser, getUsers);
+router.post("/signup", upload.single("profilePic"), handleUploadError, postUser);
+router.post("/login", getUser);
+router.post("/users/:userId/addresses", postAddress);
+```
+
+**`src/usermanagement/controllers/user.controller.js`**: `postUser` passes the saved filename and cleans up on failure; `postAddress` is new.
+
+```js
+export const postUser = async (req, res) => {
+  try {
+    const user = await createUser({
+      ...req.body,
+      profilePic: req.file ? req.file.filename : null,
+    });
+    return res.status(201).json({ message: "User created successfully", user });
+  } catch (error) {
+    // The file was already written to disk; remove it if the user was not saved.
+    if (req.file) {
+      await fs.unlink(req.file.path).catch(() => {});
+    }
+    return res.status(400).json({ message: error.message });
+  }
+};
+
+export const postAddress = async (req, res) => {
+  try {
+    const address = await createAddressForUser(req.params.userId, req.body);
+    if (!address) {
+      return res.status(404).json({ message: "User not found" });
+    }
+    return res.status(201).json({ message: "Address added", address });
+  } catch (error) {
+    return res.status(400).json({ message: error.message });
+  }
+};
+```
+
+**`src/usermanagement/services/user.service.js`**: the list now includes addresses, `createUser` stores `profilePic`, and `createAddressForUser` is new.
+
+```js
+import { User, Address } from "../models/index.js";
+
+export const findAllUsers = () => {
+  return User.findAll({
+    attributes: { exclude: ["password"] },
+    include: [{ model: Address, attributes: ["id", "street", "city"] }],
+  });
+};
+
+export const createUser = async ({ name, age, email, password, profilePic }) => {
+  const user = await User.create({
+    name,
+    age,
+    email,
+    password: await bycrypt.hash(password, 10),
+    isLegalAge: Number(age) >= 18,
+    profilePic,
+  });
+  const { password: _removed, ...safeUser } = user.toJSON();
+  return safeUser;
+};
+
+// Returns null if the user doesn't exist
+export const createAddressForUser = async (userId, { street, city }) => {
+  const user = await User.findByPk(userId);
+  if (!user) return null;
+  return await Address.create({ userId, street, city });
+};
+```
+
+**`package.json`**: `"multer": "^2.5.0"` added to `dependencies`.
+
+### 10.3 The flow now
+
+**Signup with a picture** (`POST /signup`, `multipart/form-data`):
+
+```
+Client sends name, age, email, password, profilePic
+  │
+  ▼
+express.json()          skips it (not JSON)
+  │
+  ▼
+upload.single           checks type (JPG/PNG) and size (5 MB), saves uploads/<uuid>.jpg
+  │  on rejection ──► handleUploadError ──► 400
+  ▼
+postUser                createUser({ ...body, profilePic: req.file.filename })
+  │
+  ▼
+createUser (service)    bcrypt hash, isLegalAge = age >= 18, User.create
+  │  on failure ──► controller deletes the uploaded file, returns 400
+  ▼
+201 { user }            profilePic is the saved filename, or null
+```
+
+Signup with JSON works the same way, except multer is skipped and `profilePic` is `null`.
+
+**Adding an address** (`POST /users/:userId/addresses`):
+
+```
+express.json()  ──►  postAddress  ──►  createAddressForUser(userId, { street, city })
+                                          │
+                              User.findByPk(userId)
+                                 │ none ──► null ──► 404 "User not found"
+                                 │ found
+                                 ▼
+                       Address.create({ userId, street, city }) ──► 201 { address }
+```
+
+**Listing users** (`GET /users`): `checkUser` verifies the JWT, then `findAllUsers` runs one LEFT JOIN of `Users` and `Addresses`. Each user comes back with an `Addresses` array, and passwords are excluded.
+
+**Viewing a picture** (`GET /uploads/<filename>`): `express.static` serves the file directly. No controller runs.
+
+### 10.4 Updated endpoints
+
+| Endpoint | What changed |
+|---|---|
+| `POST /signup` | Accepts JSON or `multipart/form-data` with an optional `profilePic`. New `400` messages: `"Only JPG or PNG images are allowed"` and `"File must be 5 MB or less"`. The response `user.profilePic` is the saved filename or `null`. |
+| `POST /users/:userId/addresses` | **New.** Body `{ "street": "...", "city": "..." }`. `city` required, `street` optional. Returns `201` with `address`, `400` if `city` is missing, or `404` if the user does not exist. |
+| `GET /users` | Each user now includes an `Addresses` array (`id`, `street`, `city`). |
+| `GET /uploads/<filename>` | **New.** Returns the picture. No token. `404` if the file does not exist. |
+
+**Database:** `Users` gains `profilePic`. `Addresses` is new, with `userId` as a foreign key to `Users.id` and cascade delete. Both changes are applied on the next start in non-production mode.
+
+### 10.5 Open doubts
+
+These need a decision. Each note says what the code does today.
+
+1. **Anyone can add an address to any user.** `POST /users/:userId/addresses` has no `checkUser`. Should it require a token, and should the token's `id` have to match `:userId`?
+2. **Address validation is thin.** `city` is checked only by the database, so a missing city returns the raw Sequelize message. Should `street` also be required?
+3. **`uploads/` is not in `.gitignore`.** Uploaded photos would be committed. Add it, the same as `node_modules/`?
+4. **The upload path depends on the start folder.** `path.resolve("uploads")` uses the current working directory. Should it be built from the file's own location instead?
+5. **The file type is trusted from the client.** A non-image sent as `image/jpeg` is saved as `.jpg`. The server picks the extension, so nothing executable can be saved, but the content is not checked. Is a content check needed?
+6. **Pictures are public.** `/uploads` needs no token. The names are random, but anyone with the link can see them. Is that acceptable?
+7. **Old files are never removed.** There is no endpoint to replace or delete a picture or an address. Should update and delete endpoints be added?
+8. **`age` is not validated.** Multipart fields arrive as text, so `"abc"` becomes `NaN` and is written to an `INTEGER` column. Should `age` be checked first?
+9. **The file name `multer.middlewear.js` has a typo.** Rename to `multer.middleware.js`? That means updating two imports.
+10. **Login returns no addresses, but `GET /users` does.** Is that intended?
 
 ---
 

@@ -27,6 +27,10 @@ const User = sequelize.define("User", {
     type: DataTypes.STRING,
     allowNull: false,
   },
+  profilePic: {
+    type: DataTypes.STRING, // stored filename, e.g. "9f3c...-.jpg"
+    allowNull: true,
+  },
 },
 {
   timestamps: true, // adds createdAt and updatedAt
