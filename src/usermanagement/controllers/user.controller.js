@@ -1,6 +1,7 @@
-import { findAllUsers, createUser ,findUserByEmail} from "../services/user.service.js";
+import { findAllUsers, createUser, findUserByEmail, createAddressForUser } from "../services/user.service.js";
 import jwt from "jsonwebtoken";
 import bcrypt from "bcrypt";
+import fs from "fs/promises";
 
 //To get all users
 export const getUsers = async (req, res) => {
@@ -18,11 +19,31 @@ export const getUsers = async (req, res) => {
 //To create a new user
 export const postUser = async (req, res) => {
   try {
-    const user = await createUser(req.body);
+    const user = await createUser({
+      ...req.body,
+      profilePic: req.file ? req.file.filename : null,
+    });
     return res.status(201).json({
       message: "User created successfully",
       user,
     });
+  } catch (error) {
+    // The file was already written to disk; remove it if the user was not saved.
+    if (req.file) {
+      await fs.unlink(req.file.path).catch(() => {});
+    }
+    return res.status(400).json({ message: error.message });
+  }
+};
+
+//To add an address to a user
+export const postAddress = async (req, res) => {
+  try {
+    const address = await createAddressForUser(req.params.userId, req.body);
+    if (!address) {
+      return res.status(404).json({ message: "User not found" });
+    }
+    return res.status(201).json({ message: "Address added", address });
   } catch (error) {
     return res.status(400).json({ message: error.message });
   }
